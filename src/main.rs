@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod clock;
 mod glass;
+mod optics;
 mod platform;
 mod visibility;
 
@@ -54,10 +55,10 @@ fn run(test: bool) -> Result<()> {
 
 fn session(test: bool) -> Result<bool> {
     let graphics = Graphics::new()?;
-    let dock = Panel::new(&graphics, Window::new(w!("Hush"))?, 196, 56, 0)?;
-    let clock = Clock::new(dock.size.X / 196.)?;
+    let dock = Panel::new(&graphics, Window::new(w!("Hush"))?, 152, 48, 0)?;
+    let clock = Clock::new(dock.size.X / 152.)?;
     let mut popup = None;
-    let create_popup = || Panel::new(&graphics, Window::new(w!("Today"))?, 294, 306, 66);
+    let create_popup = || Panel::new(&graphics, Window::new(w!("Today"))?, 294, 306, 58);
     let _watch = Watch::new(dock.window.0)?;
     let mut hidden = !test && fullscreen(dock.window.0);
     if !hidden {
@@ -68,6 +69,7 @@ fn session(test: bool) -> Result<bool> {
     }
     #[cfg(test)]
     if test {
+        dock.preview(&graphics.d2d)?;
         queue_interactions(dock.window.0)?;
     }
     let mut hover = false;
@@ -98,6 +100,7 @@ fn session(test: bool) -> Result<bool> {
                                     popup = None;
                                     hover = false;
                                     pressed = false;
+                                    dock.window.show(false);
                                     dock.highlight(None, false)?;
                                     let _ = KillTimer(Some(dock.window.0), 1);
                                 } else {
@@ -150,6 +153,7 @@ fn session(test: bool) -> Result<bool> {
                                 toggle = true
                             }
                             FOCUS_CHANGED => clock.refresh(&dock, popup.as_ref())?,
+                            WM_TIMER if msg.wParam.0 == 2 => dock.animate()?,
                             WM_TIMER | TICK => clock.refresh(&dock, popup.as_ref())?,
                             POINTER_LEFT => {
                                 pressed = false;

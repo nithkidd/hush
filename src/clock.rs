@@ -77,9 +77,21 @@ impl Clock {
         // SAFETY: the shared factory owns the format resources. All strings are terminated.
         unsafe {
             let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let mut families = None;
+            factory.GetSystemFontCollection(&mut families, false)?;
+            let mut index = 0;
+            let mut found = BOOL(0);
+            if let Some(families) = families {
+                families.FindFamilyName(w!("Nunito"), &mut index, &mut found)?;
+            }
+            let family = if found.as_bool() {
+                w!("Nunito")
+            } else {
+                w!("Segoe UI")
+            };
             let format = |size: f32, weight| -> Result<IDWriteTextFormat> {
                 let f = factory.CreateTextFormat(
-                    w!("Segoe UI"),
+                    family,
                     None,
                     weight,
                     DWRITE_FONT_STYLE_NORMAL,
@@ -93,9 +105,9 @@ impl Clock {
                 Ok(f)
             };
             Ok(Self {
-                main: format(20., DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
-                label: format(12., DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
-                day: format(15., DWRITE_FONT_WEIGHT_NORMAL)?,
+                main: format(19., DWRITE_FONT_WEIGHT_BOLD)?,
+                label: format(11., DWRITE_FONT_WEIGHT_BOLD)?,
+                day: format(15., DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
             })
         }
     }
@@ -135,7 +147,7 @@ impl Clock {
 
     fn draw(&self, panel: &Panel, now: &SYSTEMTIME, title: &str, calendar: bool) -> Result<()> {
         panel.paint(|dc, origin, size| {
-            let scale = size.X / if calendar { 294. } else { 196. };
+            let scale = size.X / if calendar { 294. } else { 152. };
             let point = |x: f32, y: f32| Vector2 {
                 X: origin.X + x * scale,
                 Y: origin.Y + y * scale,
@@ -146,9 +158,9 @@ impl Clock {
                 let brush =
                     |r, g, b, a| dc.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None);
                 let ink = brush(0.98, 0.99, 1., 1.)?;
-                let mint = brush(0.59, 0.96, 0.87, 1.)?;
-                let dim = brush(0.78, 0.84, 0.92, 1.)?;
-                let dark = brush(0.06, 0.11, 0.14, 1.)?;
+                let blue = brush(0.039, 0.52, 1., 1.)?;
+                let dim = brush(1., 1., 1., 0.86)?;
+
                 let text = |s: &str,
                             x: f32,
                             y: f32,
@@ -172,34 +184,18 @@ impl Clock {
                     );
                 };
                 if !calendar {
-                    for (i, h) in [4., 8., 12., 7., 4.].into_iter().enumerate() {
-                        let x = 19. + 5. * i as f32;
-                        let a = point(x - 1.5, 28. - h);
-                        let b = point(x + 1.5, 28. + h);
-                        dc.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F {
-                                    left: a.X,
-                                    top: a.Y,
-                                    right: b.X,
-                                    bottom: b.Y,
-                                },
-                                radiusX: 1.5 * scale,
-                                radiusY: 1.5 * scale,
-                            },
-                            &mint,
-                        );
-                    }
-                    text(title, 97., 27.5, 109., &self.main, &ink);
+                    text(title, 56., 23.5, 104., &self.main, &ink);
+                    let separator = brush(1., 1., 1., 0.36)?;
+                    dc.DrawLine(point(107., 13.), point(107., 35.), &separator, scale, None);
                     text(
                         &WEEK[((now.wDayOfWeek + 6) % 7) as usize].to_uppercase(),
-                        165.,
-                        19.,
-                        44.,
+                        125.,
+                        15.5,
+                        38.,
                         &self.label,
-                        &mint,
+                        &dim,
                     );
-                    text(&now.wDay.to_string(), 165., 36., 40., &self.day, &ink);
+                    text(&now.wDay.to_string(), 125., 30., 38., &self.day, &ink);
                     return Ok(());
                 }
                 text(title, 147., 30., 262., &self.main, &ink);
@@ -219,17 +215,10 @@ impl Clock {
                                 radiusX: 15. * scale,
                                 radiusY: 15. * scale,
                             },
-                            &mint,
+                            &blue,
                         );
                     }
-                    text(
-                        &day.to_string(),
-                        x,
-                        y,
-                        35.,
-                        &self.day,
-                        if today { &dark } else { &ink },
-                    );
+                    text(&day.to_string(), x, y, 35., &self.day, &ink);
                 }
                 Ok(())
             }

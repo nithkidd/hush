@@ -1,6 +1,7 @@
-use crate::platform::Window;
+use crate::{optics::Optics, platform::Window};
+use std::{cell::Cell, time::Instant};
 use windows::{
-    Foundation::{Size, TimeSpan},
+    Foundation::Size,
     Graphics::DirectX::*,
     UI::{Color, Composition::*},
     Win32::{
@@ -17,11 +18,12 @@ use windows::{
     },
     core::*,
 };
-use windows_numerics::{Vector2, Vector3};
+use windows_numerics::Vector2;
 
 pub struct Graphics {
     pub compositor: Compositor,
     device: CompositionGraphicsDevice,
+    pub d2d: ID2D1Device,
 }
 impl Graphics {
     pub fn new() -> Result<Self> {
@@ -49,6 +51,7 @@ impl Graphics {
             Ok(Self {
                 compositor,
                 device: interop.CreateGraphicsDevice(&d2d)?,
+                d2d,
             })
         }
     }
@@ -104,7 +107,8 @@ fn preferences() -> (bool, bool) {
 pub struct Panel {
     _target: Desktop::DesktopWindowTarget,
     surface: CompositionDrawingSurface,
-    light: SpriteVisual,
+    optics: Optics,
+    lens: Cell<(f32, f32, f32, Instant)>,
     motion: bool,
     radius: f32,
     pub size: Vector2,
@@ -122,7 +126,7 @@ impl Panel {
         root.SetSize(size)?;
         let shape = c.CreateRoundedRectangleGeometry()?;
         shape.SetSize(size)?;
-        let radius = size.Y.min(56. * size.X / width as f32) * 0.44;
+        let radius = size.Y.min(56. * size.X / width as f32) * 0.5;
         shape.SetCornerRadius(Vector2 {
             X: radius,
             Y: radius,
@@ -144,19 +148,12 @@ impl Panel {
             && c.CreateHostBackdropBrush()
                 .and_then(|b| root.SetBrush(&b))
                 .is_ok();
-        let tint = c.CreateLinearGradientBrush()?;
-        tint.SetEndPoint(Vector2 { X: 0.32, Y: 1. })?;
-        for (at, a, r, g, b) in [
-            (0., 194, 57, 71, 86),
-            (0.48, 206, 29, 35, 49),
-            (1., 219, 20, 24, 37),
-        ] {
-            tint.ColorStops()?
-                .Append(&c.CreateColorGradientStopWithOffsetAndColor(
-                    at,
-                    color(if backdrop { a } else { 255 }, r, g, b),
-                )?)?;
-        }
+        // Keep the native backdrop visible. A flat neutral veil maintains contrast on light surfaces.
+        let tint = c.CreateColorBrushWithColor(if !glass {
+            color(255, 21, 23, 27)
+        } else {
+            color(if backdrop { 76 } else { 101 }, 18, 21, 26)
+        })?;
         let layer = |brush: CompositionBrush| -> Result<SpriteVisual> {
             let v = c.CreateSpriteVisual()?;
             v.SetSize(size)?;
@@ -165,23 +162,12 @@ impl Panel {
             Ok(v)
         };
         layer(tint.cast()?)?;
-        let glow = c.CreateRadialGradientBrush()?;
-        for (at, a) in [(0., 88), (0.55, 42), (1., 0)] {
-            glow.ColorStops()?.Append(
-                &c.CreateColorGradientStopWithOffsetAndColor(at, color(a, 127, 235, 230))?,
-            )?;
-        }
-        let light = layer(glow.cast()?)?;
-        light.SetSize(Vector2 {
-            X: size.Y * 2.,
-            Y: size.Y * 1.5,
-        })?;
-        light.SetCenterPoint(Vector3 {
-            X: size.Y,
-            Y: size.Y * 0.75,
-            Z: 0.,
-        })?;
-        light.SetOpacity(0.)?;
+        let optics = Optics::new(
+            &g.d2d,
+            size,
+            size.X / width as f32,
+            glass && motion && bottom == 0,
+        )?;
         let surface = g.device.CreateDrawingSurface(
             Size {
                 Width: size.X,
@@ -195,7 +181,8 @@ impl Panel {
         Ok(Self {
             _target: target,
             surface,
-            light,
+            optics,
+            lens: Cell::new((size.X * 0.5, 0., 0., Instant::now())),
             motion,
             radius,
             size,
@@ -203,59 +190,71 @@ impl Panel {
         })
     }
 
+    #[cfg(test)]
+    pub fn preview(&self, device: &ID2D1Device) -> Result<()> {
+        self.optics.preview(device)
+    }
     pub fn follow(&self, x: f32) -> Result<()> {
         if !self.motion {
             return Ok(());
         }
-        let h = self.size.Y;
-        self.light.SetOffset(Vector3 {
-            X: x - h,
-            Y: -h * 0.35,
-            Z: 0.,
-        })
+        let (_, amount, target, time) = self.lens.get();
+        self.lens.set((x, amount, target, time));
+        self.present()
     }
     pub fn highlight(&self, x: Option<f32>, pressed: bool) -> Result<()> {
-        let scale = if pressed { 1.32 } else { 1. };
-        let opacity = if x.is_some() { 1. } else { 0. };
-        if let Some(x) = x {
-            self.follow(x)?;
-        }
-        let size = Vector3 {
-            X: scale,
-            Y: scale,
-            Z: 1.,
-        };
         if !self.motion {
-            self.light.SetOffset(Vector3 {
-                X: self.size.X / 2. - self.size.Y,
-                Y: -self.size.Y * 0.25,
-                Z: 0.,
-            })?;
-            return self.light.SetOpacity(opacity);
+            return Ok(());
         }
-        let c = self.light.Compositor()?;
-        let fade = c.CreateScalarKeyFrameAnimation()?;
-        fade.InsertKeyFrame(1., opacity)?;
-        fade.SetDuration(TimeSpan {
-            Duration: 1_400_000,
-        })?;
-        self.light
-            .StartAnimation(&HSTRING::from("Opacity"), &fade)?;
-        let pulse = c.CreateVector3KeyFrameAnimation()?;
-        pulse.InsertKeyFrame(1., size)?;
-        pulse.SetDuration(TimeSpan {
-            Duration: 1_800_000,
-        })?;
-        self.light.StartAnimation(&HSTRING::from("Scale"), &pulse)
+        let (last, amount, _, _) = self.lens.get();
+        let target = if x.is_none() {
+            0.
+        } else if pressed {
+            1.12
+        } else {
+            0.68
+        };
+        self.lens
+            .set((x.unwrap_or(last), amount, target, Instant::now()));
+        // SAFETY: the UI window owns this short-lived animation timer.
+        unsafe {
+            if x.is_none() && !IsWindowVisible(self.window.0).as_bool()
+                || SetTimer(Some(self.window.0), 2, 10, None) == 0
+            {
+                self.lens.set((last, target, target, Instant::now()));
+                let _ = KillTimer(Some(self.window.0), 2);
+                return self.present();
+            }
+        }
+        Ok(())
+    }
+    pub fn animate(&self) -> Result<()> {
+        let (x, amount, target, last) = self.lens.get();
+        let now = Instant::now();
+        let mut value =
+            target + (amount - target) * (-now.duration_since(last).as_secs_f32() * 27.).exp();
+        if (value - target).abs() < 0.012 {
+            value = target;
+            // SAFETY: animation work stops as soon as the surface settles.
+            unsafe {
+                let _ = KillTimer(Some(self.window.0), 2);
+            }
+        }
+        self.lens.set((x, value, target, now));
+        self.present()
     }
 
     pub fn paint(
         &self,
         draw: impl FnOnce(&ID2D1DeviceContext, Vector2, Vector2) -> Result<()>,
     ) -> Result<()> {
+        self.optics.update(draw)?;
+        self.present()
+    }
+    fn present(&self) -> Result<()> {
         let surface: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
         let mut offset = POINT::default();
-        // SAFETY: one BeginDraw/EndDraw pair, including after a drawing failure.
+        // SAFETY: end the same surface draw even if an effect fails.
         unsafe {
             let dc: ID2D1DeviceContext = surface.BeginDraw(None, &mut offset)?;
             let pos = Vector2 {
@@ -263,34 +262,36 @@ impl Panel {
                 Y: offset.y as f32,
             };
             dc.Clear(None);
+            let (x, value, _, _) = self.lens.get();
             let result = (|| {
-                let focused = GetFocus() == self.window.0;
-                let edge = dc.CreateSolidColorBrush(
-                    &D2D1_COLOR_F {
-                        r: 0.81,
-                        g: 0.95,
-                        b: 1.,
-                        a: if focused { 1. } else { 0.38 },
-                    },
-                    None,
-                )?;
-                let radius = self.radius;
-                dc.DrawRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: pos.X + 0.65,
-                            top: pos.Y + 0.65,
-                            right: pos.X + self.size.X - 0.65,
-                            bottom: pos.Y + self.size.Y - 0.65,
+                self.optics.render(&dc, pos, x, value)?;
+                if GetFocus() == self.window.0 {
+                    let edge = dc.CreateSolidColorBrush(
+                        &D2D1_COLOR_F {
+                            r: 1.,
+                            g: 1.,
+                            b: 1.,
+                            a: 0.75,
                         },
-                        radiusX: radius,
-                        radiusY: radius,
-                    },
-                    &edge,
-                    if focused { 3. } else { 1.3 },
-                    None,
-                );
-                draw(&dc, pos, self.size)
+                        None,
+                    )?;
+                    dc.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: pos.X + 2.,
+                                top: pos.Y + 2.,
+                                right: pos.X + self.size.X - 2.,
+                                bottom: pos.Y + self.size.Y - 2.,
+                            },
+                            radiusX: self.radius - 2.,
+                            radiusY: self.radius - 2.,
+                        },
+                        &edge,
+                        1.,
+                        None,
+                    );
+                }
+                Ok(())
             })();
             surface.EndDraw()?;
             result

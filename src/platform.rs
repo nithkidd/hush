@@ -115,7 +115,7 @@ impl Window {
                 SWP_NOACTIVATE,
             )?;
             // A successful call transfers region ownership to the window.
-            let diameter = px(49);
+            let diameter = px(56);
             let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter);
             if !region.is_invalid() && SetWindowRgn(self.0, Some(region), false) == 0 {
                 let _ = DeleteObject(region.into());
