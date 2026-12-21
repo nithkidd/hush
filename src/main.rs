@@ -1,29 +1,29 @@
 #![windows_subsystem = "windows"]
-
+mod glass;
 mod platform;
+
+use glass::*;
 use platform::*;
 use windows::{
-    UI::{Color, Composition::Compositor},
     Win32::{
-        System::WinRT::{Composition::ICompositorDesktopInterop, *},
-        UI::{HiDpi::*, WindowsAndMessaging::*},
+        System::WinRT::*,
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::*,
 };
-use windows_numerics::Vector2;
 
 fn main() -> Result<()> {
     // SAFETY: this thread owns the apartment and all windows until run returns.
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
         RoInitialize(RO_INIT_SINGLETHREADED)?;
-        let result = run();
+        let result = run(false);
         RoUninitialize();
         result
     }
 }
 
-fn run() -> Result<()> {
+fn run(test: bool) -> Result<()> {
     // SAFETY: the dispatcher stays on the UI thread and outlives composition.
     let _queue = unsafe {
         CreateDispatcherQueueController(DispatcherQueueOptions {
@@ -32,30 +32,16 @@ fn run() -> Result<()> {
             apartmentType: DQTAT_COM_NONE,
         })?
     };
-    let window = Window::new(w!("Hush"))?;
-    let compositor = Compositor::new()?;
-    let desktop: ICompositorDesktopInterop = compositor.cast()?;
-    // SAFETY: the target is released before its window.
-    let target = unsafe { desktop.CreateDesktopWindowTarget(window.0, false)? };
-    let root = compositor.CreateSpriteVisual()?;
-    let size = window.place(196, 56, 0)?;
-    root.SetSize(size)?;
-    let shape = compositor.CreateRoundedRectangleGeometry()?;
-    shape.SetSize(size)?;
-    shape.SetCornerRadius(Vector2 {
-        X: size.Y * 0.44,
-        Y: size.Y * 0.44,
-    })?;
-    root.SetClip(&compositor.CreateGeometricClipWithGeometry(&shape)?)?;
-    root.SetBrush(&compositor.CreateColorBrushWithColor(Color {
-        A: 226,
-        R: 25,
-        G: 29,
-        B: 39,
-    })?)?;
-    target.SetRoot(&root)?;
-    window.show(true);
-    // SAFETY: GetMessage initializes msg before dispatch. No shared mutable state in callbacks.
+    let graphics = Graphics::new()?;
+    let dock = Panel::new(&graphics, Window::new(w!("Hush"))?, 196, 56, 0)?;
+    dock.paint(|_, _, _| Ok(()))?;
+    if test {
+        dock.highlight(Some(10.), true)?;
+        return dock.highlight(None, false);
+    }
+    dock.window.show(true);
+    let mut hover = false;
+    // SAFETY: GetMessage initializes msg before dispatch. Input handling stays on the UI thread.
     unsafe {
         let mut msg = MSG::default();
         loop {
@@ -63,10 +49,45 @@ fn run() -> Result<()> {
                 -1 => return Err(Error::from_thread()),
                 0 => break,
                 _ => {
+                    if msg.hwnd == dock.window.0 {
+                        let x = msg.lParam.0 as i16 as f32;
+                        match msg.message {
+                            WM_MOUSEMOVE if !hover => {
+                                TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                                    dwFlags: TME_LEAVE,
+                                    hwndTrack: msg.hwnd,
+                                    ..Default::default()
+                                })?;
+                                hover = true;
+                                dock.highlight(Some(x), false)?;
+                            }
+                            WM_MOUSEMOVE => dock.follow(x)?,
+                            WM_LBUTTONDOWN => dock.highlight(Some(x), true)?,
+                            WM_LBUTTONUP => dock.highlight(Some(x), false)?,
+                            0x02A3 => {
+                                hover = false;
+                                dock.highlight(None, false)?;
+                            }
+                            _ => {}
+                        }
+                    }
                     DispatchMessageW(&msg);
                 }
             }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn native_surface_smoke_test() -> Result<()> {
+    // SAFETY: this test creates a private apartment and hidden window on its own thread.
+    unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        let result = run(true);
+        RoUninitialize();
+        result
+    }
 }
