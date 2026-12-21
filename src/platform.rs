@@ -105,10 +105,18 @@ impl Window {
             let dpi = GetDpiForWindow(self.0) as i32;
             let px = |n: i32| (n * dpi + 48) / 96;
             let (w, h) = (px(width), px(height));
+            if height == 56 {
+                let flags = GetWindowLongW(self.0, GWL_EXSTYLE);
+                SetWindowLongW(self.0, GWL_EXSTYLE, flags | WS_EX_NOACTIVATE.0 as i32);
+            }
             SetWindowPos(
                 self.0,
                 Some(HWND_TOPMOST),
-                (area.left + area.right - w) / 2,
+                if height == 56 {
+                    (area.left + area.right - w) / 2
+                } else {
+                    area.right - w - px(16)
+                },
                 area.bottom - px(12 + bottom) - h,
                 w,
                 h,
@@ -161,6 +169,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             WM_SETFOCUS | WM_KILLFOCUS => {
                 let _ = PostMessageW(Some(hwnd), FOCUS_CHANGED, WPARAM(0), LPARAM(0));
                 LRESULT(0)
+            }
+            WM_MOUSEACTIVATE
+                if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0 != 0 =>
+            {
+                LRESULT(MA_NOACTIVATE as isize)
             }
             WM_ACTIVATEAPP if w.0 == 0 => {
                 let _ = PostMessageW(Some(hwnd), DISMISS, WPARAM(0), LPARAM(0));

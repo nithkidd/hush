@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod apps;
 mod clock;
 mod glass;
 mod optics;
@@ -70,7 +71,13 @@ fn session(test: bool) -> Result<bool> {
     #[cfg(test)]
     if test {
         dock.preview(&graphics.d2d)?;
+        apps::Strip::verify(&graphics, dock.window.0)?;
         queue_interactions(dock.window.0)?;
+    }
+    let mut strip = (!test).then(|| apps::Strip::new(dock.window.0));
+    if !hidden && let Some(s) = &mut strip {
+        s.foreground()?;
+        s.refresh();
     }
     let mut hover = false;
     let mut pressed = false;
@@ -87,12 +94,51 @@ fn session(test: bool) -> Result<bool> {
                     if msg.message == DISMISS || (msg.message == WM_KEYDOWN && msg.wParam.0 == 27) {
                         popup = None;
                     }
+                    if let Some(s) = &mut strip {
+                        if msg.hwnd == dock.window.0 {
+                            match msg.message {
+                                apps::READY => {
+                                    s.update(&graphics, hidden)?;
+                                    continue;
+                                }
+                                apps::CHANGED if !hidden => {
+                                    SetTimer(Some(msg.hwnd), 3, 100, None);
+                                    continue;
+                                }
+                                WM_TIMER if msg.wParam.0 == 3 => {
+                                    let _ = KillTimer(Some(msg.hwnd), 3);
+                                    if !hidden {
+                                        s.refresh();
+                                    }
+                                    continue;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if !hidden && s.input(&msg)? {
+                            continue;
+                        }
+                    }
                     if msg.hwnd == dock.window.0 {
                         if msg.message == REBUILD {
                             return Ok(true);
                         }
                         if msg.message == RECHECK && !test {
                             let next = fullscreen(dock.window.0);
+                            if let Some(s) = &mut strip {
+                                if hidden != next {
+                                    s.show(!next);
+                                    if next {
+                                        let _ = KillTimer(Some(dock.window.0), 3);
+                                    }
+                                    if !next {
+                                        s.refresh();
+                                    }
+                                }
+                                if !next {
+                                    s.foreground()?;
+                                }
+                            }
                             if hidden != next {
                                 hidden = next;
                                 shortcut.enable(!hidden);

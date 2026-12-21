@@ -111,6 +111,7 @@ pub struct Panel {
     lens: Cell<(f32, f32, f32, Instant)>,
     motion: bool,
     radius: f32,
+    pub width: i32,
     pub size: Vector2,
     pub window: Window,
 }
@@ -185,6 +186,7 @@ impl Panel {
             lens: Cell::new((size.X * 0.5, 0., 0., Instant::now())),
             motion,
             radius,
+            width,
             size,
             window,
         })

@@ -8,7 +8,7 @@ use windows::{
 };
 use windows_numerics::Vector2;
 
-fn bitmap(
+pub(crate) fn bitmap(
     dc: &ID2D1DeviceContext,
     size: Vector2,
     flags: D2D1_BITMAP_OPTIONS,
@@ -203,7 +203,7 @@ impl Optics {
                 && amount > 0.001
             {
                 let h = self.size.Y * (0.74 + 0.18 * amount);
-                let w = h * 2.12;
+                let w = (h * 2.12).min(self.size.X - 5.);
                 let center = x.clamp(w / 2. + 2., self.size.X - w / 2. - 2.);
                 let left = center - w / 2.;
                 let top = (self.size.Y - h) * 0.5;

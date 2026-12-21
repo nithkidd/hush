@@ -26,6 +26,20 @@ unsafe extern "system" fn changed(
 ) {
     // SAFETY: out-of-context events run on the registering thread. Never dereference foreign handles.
     unsafe {
+        if matches!(
+            event,
+            EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY
+        ) {
+            if object == 0 && !DESTINATION.get().is_invalid() {
+                let _ = PostMessageW(
+                    Some(DESTINATION.get()),
+                    crate::apps::CHANGED,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+            return;
+        }
         if event == EVENT_OBJECT_LOCATIONCHANGE && (object != 0 || hwnd != GetForegroundWindow()) {
             return;
         }
@@ -44,7 +58,13 @@ impl Watch {
     pub fn new(hwnd: HWND) -> Result<Self> {
         let mut watch = Self(Vec::new());
         DESTINATION.set(hwnd);
-        for event in [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_LOCATIONCHANGE] {
+        for event in [
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_OBJECT_LOCATIONCHANGE,
+            EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_HIDE,
+            EVENT_OBJECT_DESTROY,
+        ] {
             // SAFETY: static callback, no injected code, unregistered on drop before the dock closes.
             let hook = unsafe {
                 SetWinEventHook(
