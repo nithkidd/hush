@@ -1,8 +1,11 @@
 #![windows_subsystem = "windows"]
 mod clock;
-mod platform;
-use clock::Clock;
 mod glass;
+mod platform;
+mod visibility;
+
+use clock::Clock;
+use visibility::*;
 
 use glass::*;
 use platform::*;
@@ -34,30 +37,42 @@ fn run(test: bool) -> Result<()> {
             apartmentType: DQTAT_COM_NONE,
         })?
     };
+    loop {
+        match session(test) {
+            Ok(true) => continue,
+            Err(error) if matches!(error.code().0 as u32, 0x887A0005 | 0x887A0007 | 0x8899000C) => {
+                // Retry once with a new device, never spin on persistent device loss.
+                if !session(test)? {
+                    break;
+                }
+            }
+            other => return other.map(|_| ()),
+        }
+    }
+    Ok(())
+}
+
+fn session(test: bool) -> Result<bool> {
     let graphics = Graphics::new()?;
     let dock = Panel::new(&graphics, Window::new(w!("Hush"))?, 196, 56, 0)?;
     let clock = Clock::new(dock.size.X / 196.)?;
     let mut popup = None;
     let create_popup = || Panel::new(&graphics, Window::new(w!("Today"))?, 294, 306, 66);
-    clock.refresh(&dock, None)?;
-    if test {
-        let calendar = create_popup()?;
-        clock.refresh(&dock, Some(&calendar))?;
-        dock.highlight(Some(10.), true)?;
-        return dock.highlight(None, false);
+    let _watch = Watch::new(dock.window.0)?;
+    let mut hidden = !test && fullscreen(dock.window.0);
+    if !hidden {
+        clock.refresh(&dock, None)?;
+        if !test {
+            dock.window.show(true);
+        }
     }
-    dock.window.show(true);
+    #[cfg(test)]
+    if test {
+        queue_interactions(dock.window.0)?;
+    }
     let mut hover = false;
     let mut pressed = false;
-    // SAFETY: this optional shortcut belongs to the dock and is released with it.
-    let _shortcut = unsafe {
-        RegisterHotKey(
-            Some(dock.window.0),
-            1,
-            MOD_ALT | MOD_CONTROL | MOD_NOREPEAT,
-            u32::from(b'H'),
-        )
-    };
+    let mut shortcut = Shortcut::new(&dock.window, !hidden && !test);
     // SAFETY: GetMessage initializes msg before dispatch. Input handling stays on the UI thread.
     unsafe {
         let mut msg = MSG::default();
@@ -71,6 +86,36 @@ fn run(test: bool) -> Result<()> {
                         popup = None;
                     }
                     if msg.hwnd == dock.window.0 {
+                        if msg.message == REBUILD {
+                            return Ok(true);
+                        }
+                        if msg.message == RECHECK && !test {
+                            let next = fullscreen(dock.window.0);
+                            if hidden != next {
+                                hidden = next;
+                                shortcut.enable(!hidden);
+                                if hidden {
+                                    popup = None;
+                                    hover = false;
+                                    pressed = false;
+                                    dock.highlight(None, false)?;
+                                    let _ = KillTimer(Some(dock.window.0), 1);
+                                } else {
+                                    clock.refresh(&dock, None)?;
+                                }
+                                dock.window.show(!hidden);
+                            }
+                            continue;
+                        }
+                        if hidden {
+                            continue;
+                        }
+                        #[cfg(test)]
+                        if msg.message == WM_APP + 8 {
+                            assert_eq!(popup.is_some(), msg.wParam.0 != 0);
+                            assert_eq!(live_windows(), 1 + usize::from(popup.is_some()));
+                            continue;
+                        }
                         let x = msg.lParam.0 as i16 as f32;
                         match msg.message {
                             WM_MOUSEMOVE if !hover => {
@@ -97,14 +142,16 @@ fn run(test: bool) -> Result<()> {
                                 let _ = SetForegroundWindow(dock.window.0);
                                 toggle = true;
                             }
+
                             WM_KEYDOWN
                                 if matches!(msg.wParam.0, 13 | 32)
                                     && msg.lParam.0 & (1 << 30) == 0 =>
                             {
                                 toggle = true
                             }
+                            FOCUS_CHANGED => clock.refresh(&dock, popup.as_ref())?,
                             WM_TIMER | TICK => clock.refresh(&dock, popup.as_ref())?,
-                            0x02A3 => {
+                            POINTER_LEFT => {
                                 pressed = false;
                                 hover = false;
                                 dock.highlight(None, false)?;
@@ -118,7 +165,9 @@ fn run(test: bool) -> Result<()> {
                         } else {
                             let panel = create_popup()?;
                             clock.refresh(&dock, Some(&panel))?;
-                            panel.window.show(true);
+                            if !test {
+                                panel.window.show(true);
+                            }
                             popup = Some(panel);
                         }
                     }
@@ -127,7 +176,26 @@ fn run(test: bool) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(false)
+}
+
+#[cfg(test)]
+fn queue_interactions(hwnd: windows::Win32::Foundation::HWND) -> Result<()> {
+    use windows::Win32::Foundation::*;
+    // SAFETY: only post value messages to the test's own hidden surface.
+    let post = |message, key| unsafe { PostMessageW(Some(hwnd), message, WPARAM(key), LPARAM(0)) };
+    for _ in 0..12 {
+        post(WM_LBUTTONDOWN, 0)?;
+        post(WM_LBUTTONUP, 0)?;
+        post(WM_APP + 8, 1)?;
+        post(WM_KEYDOWN, 27)?;
+        post(WM_APP + 8, 0)?;
+        post(WM_KEYDOWN, 13)?;
+        post(WM_APP + 8, 1)?;
+        post(DISMISS, 0)?;
+        post(WM_APP + 8, 0)?;
+    }
+    post(WM_CLOSE, 0)
 }
 
 #[cfg(test)]

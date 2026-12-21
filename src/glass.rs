@@ -13,7 +13,7 @@ use windows::{
             Dxgi::IDXGIDevice,
         },
         System::{Registry::*, WinRT::Composition::*},
-        UI::{Accessibility::*, WindowsAndMessaging::*},
+        UI::{Accessibility::*, Input::KeyboardAndMouse::GetFocus, WindowsAndMessaging::*},
     },
     core::*,
 };
@@ -106,6 +106,7 @@ pub struct Panel {
     surface: CompositionDrawingSurface,
     light: SpriteVisual,
     motion: bool,
+    radius: f32,
     pub size: Vector2,
     pub window: Window,
 }
@@ -196,12 +197,16 @@ impl Panel {
             surface,
             light,
             motion,
+            radius,
             size,
             window,
         })
     }
 
     pub fn follow(&self, x: f32) -> Result<()> {
+        if !self.motion {
+            return Ok(());
+        }
         let h = self.size.Y;
         self.light.SetOffset(Vector3 {
             X: x - h,
@@ -221,6 +226,11 @@ impl Panel {
             Z: 1.,
         };
         if !self.motion {
+            self.light.SetOffset(Vector3 {
+                X: self.size.X / 2. - self.size.Y,
+                Y: -self.size.Y * 0.25,
+                Z: 0.,
+            })?;
             return self.light.SetOpacity(opacity);
         }
         let c = self.light.Compositor()?;
@@ -254,16 +264,17 @@ impl Panel {
             };
             dc.Clear(None);
             let result = (|| {
+                let focused = GetFocus() == self.window.0;
                 let edge = dc.CreateSolidColorBrush(
                     &D2D1_COLOR_F {
                         r: 0.81,
                         g: 0.95,
                         b: 1.,
-                        a: 0.38,
+                        a: if focused { 1. } else { 0.38 },
                     },
                     None,
                 )?;
-                let radius = self.size.Y.min(self.size.X * 56. / 196.) * 0.44;
+                let radius = self.radius;
                 dc.DrawRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
@@ -276,7 +287,7 @@ impl Panel {
                         radiusY: radius,
                     },
                     &edge,
-                    1.3,
+                    if focused { 3. } else { 1.3 },
                     None,
                 );
                 draw(&dc, pos, self.size)

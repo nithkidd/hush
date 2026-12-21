@@ -1,17 +1,65 @@
 use windows::{
     Win32::{
         Foundation::*,
+        Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
-        UI::{HiDpi::*, WindowsAndMessaging::*},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::*,
 };
 use windows_numerics::Vector2;
 
+pub const FOCUS_CHANGED: u32 = WM_APP + 5;
+pub const POINTER_LEFT: u32 = 0x02A3;
+pub const REBUILD: u32 = WM_APP + 3;
 pub const DISMISS: u32 = WM_APP + 1;
 pub const TICK: u32 = WM_APP + 2;
 
 pub struct Window(pub HWND);
+
+#[cfg(test)]
+thread_local! {static LIVE:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
+#[cfg(test)]
+pub fn live_windows() -> usize {
+    LIVE.get()
+}
+
+pub struct Shortcut<'a> {
+    window: &'a Window,
+    registered: bool,
+}
+impl<'a> Shortcut<'a> {
+    pub fn new(window: &'a Window, enabled: bool) -> Self {
+        let mut key = Self {
+            window,
+            registered: false,
+        };
+        key.enable(enabled);
+        key
+    }
+    pub fn enable(&mut self, enabled: bool) {
+        // SAFETY: the borrowed dock lives longer than the shortcut. Conflicts leave pointer access intact.
+        unsafe {
+            if enabled && !self.registered {
+                self.registered = RegisterHotKey(
+                    Some(self.window.0),
+                    1,
+                    MOD_ALT | MOD_CONTROL | MOD_NOREPEAT,
+                    u32::from(b'H'),
+                )
+                .is_ok();
+            } else if !enabled && self.registered {
+                let _ = UnregisterHotKey(Some(self.window.0), 1);
+                self.registered = false;
+            }
+        }
+    }
+}
+impl Drop for Shortcut<'_> {
+    fn drop(&mut self) {
+        self.enable(false);
+    }
+}
 
 impl Window {
     pub fn new(title: PCWSTR) -> Result<Self> {
@@ -66,6 +114,12 @@ impl Window {
                 h,
                 SWP_NOACTIVATE,
             )?;
+            // A successful call transfers region ownership to the window.
+            let diameter = px(49);
+            let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter);
+            if !region.is_invalid() && SetWindowRgn(self.0, Some(region), false) == 0 {
+                let _ = DeleteObject(region.into());
+            }
             Ok(Vector2 {
                 X: w as f32,
                 Y: h as f32,
@@ -94,8 +148,26 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     // SAFETY: messages are forwarded unchanged to the default window procedure.
     unsafe {
         match msg {
+            #[cfg(test)]
+            WM_CREATE => {
+                LIVE.set(LIVE.get() + 1);
+                LRESULT(0)
+            }
+            #[cfg(test)]
+            WM_DESTROY => {
+                LIVE.set(LIVE.get() - 1);
+                LRESULT(0)
+            }
+            WM_SETFOCUS | WM_KILLFOCUS => {
+                let _ = PostMessageW(Some(hwnd), FOCUS_CHANGED, WPARAM(0), LPARAM(0));
+                LRESULT(0)
+            }
             WM_ACTIVATEAPP if w.0 == 0 => {
                 let _ = PostMessageW(Some(hwnd), DISMISS, WPARAM(0), LPARAM(0));
+                LRESULT(0)
+            }
+            WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                let _ = PostMessageW(Some(hwnd), REBUILD, WPARAM(0), LPARAM(0));
                 LRESULT(0)
             }
             WM_TIMECHANGE | WM_POWERBROADCAST => {
