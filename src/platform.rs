@@ -8,6 +8,9 @@ use windows::{
 };
 use windows_numerics::Vector2;
 
+pub const DISMISS: u32 = WM_APP + 1;
+pub const TICK: u32 = WM_APP + 2;
+
 pub struct Window(pub HWND);
 
 impl Window {
@@ -91,6 +94,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     // SAFETY: messages are forwarded unchanged to the default window procedure.
     unsafe {
         match msg {
+            WM_ACTIVATEAPP if w.0 == 0 => {
+                let _ = PostMessageW(Some(hwnd), DISMISS, WPARAM(0), LPARAM(0));
+                LRESULT(0)
+            }
+            WM_TIMECHANGE | WM_POWERBROADCAST => {
+                let _ = PostMessageW(Some(hwnd), TICK, WPARAM(0), LPARAM(0));
+                LRESULT(1)
+            }
             WM_CLOSE => {
                 PostQuitMessage(0);
                 LRESULT(0)
